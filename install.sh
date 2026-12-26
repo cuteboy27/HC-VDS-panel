@@ -53,22 +53,38 @@ curl -fL --retry 3 --connect-timeout 20 "$ARCHIVE" -o "$TMP/source.zip" \
   || die "GitHub download failed. Check HERO_REPO and HERO_BRANCH."
 unzip -q "$TMP/source.zip" -d "$TMP/source"
 
-# Locate the actual Node.js project directory, even if GitHub ZIP has an
-# extra wrapper folder or the app is stored in a nested project directory.
+# The GitHub repository contains the application as a nested ZIP
+# (hero-cloud-v3.zip), not as loose files. Extract nested ZIP archives first.
+find_project() {
+  local pkg candidate
+  while IFS= read -r -d '' pkg; do
+    candidate="$(dirname "$pkg")"
+    if [[ -f "$candidate/app.js" ]]; then
+      SRC="$candidate"
+      return 0
+    fi
+  done < <(find "$TMP/source" -type f -name package.json -not -path '*/node_modules/*' -print0)
+  return 1
+}
+
 SRC=""
-while IFS= read -r -d '' pkg; do
-  candidate="$(dirname "$pkg")"
-  if [[ -f "$candidate/app.js" ]]; then
-    SRC="$candidate"
-    break
-  fi
-done < <(find "$TMP/source" -type f -name package.json -not -path '*/node_modules/*' -print0)
+if ! find_project; then
+  info "No app at repository root; checking bundled ZIP archives..."
+  while IFS= read -r -d '' nested_zip; do
+    extract_dir="${nested_zip%.zip}-extracted"
+    mkdir -p "$extract_dir"
+    unzip -oq "$nested_zip" -d "$extract_dir" || die "Failed to extract bundled archive: ${nested_zip##*/}"
+    if find_project; then
+      break
+    fi
+  done < <(find "$TMP/source" -type f -name '*.zip' -print0)
+fi
 
 [[ -n "$SRC" ]] || {
-  echo "[ERROR] Could not find a folder containing both package.json and app.js." >&2
-  echo "[INFO] Files found in downloaded repository:" >&2
-  find "$TMP/source" -maxdepth 5 -type f \( -name package.json -o -name app.js -o -name server.js -o -name index.js \) -print >&2 || true
-  die "Check that the main branch contains the HERO CLOUD Node.js project files."
+  echo "[ERROR] Could not find a folder containing both package.json and app.js, including nested ZIP archives." >&2
+  echo "[INFO] Project-related files found:" >&2
+  find "$TMP/source" -maxdepth 7 -type f \( -name package.json -o -name app.js -o -name server.js -o -name index.js -o -name '*.zip' \) -print >&2 || true
+  die "Check the bundled HERO CLOUD project archive."
 }
 ok "Found Node.js project: ${SRC#"$TMP/source"/}"
 
