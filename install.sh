@@ -53,8 +53,24 @@ curl -fL --retry 3 --connect-timeout 20 "$ARCHIVE" -o "$TMP/source.zip" \
   || die "GitHub download failed. Check HERO_REPO and HERO_BRANCH."
 unzip -q "$TMP/source.zip" -d "$TMP/source"
 
-SRC="$(find "$TMP/source" -mindepth 1 -maxdepth 2 -type f -name package.json -printf '%h\n' | head -n1)"
-[[ -n "$SRC" && -f "$SRC/app.js" ]] || die "Repository must contain package.json and app.js in its project root."
+# Locate the actual Node.js project directory, even if GitHub ZIP has an
+# extra wrapper folder or the app is stored in a nested project directory.
+SRC=""
+while IFS= read -r -d '' pkg; do
+  candidate="$(dirname "$pkg")"
+  if [[ -f "$candidate/app.js" ]]; then
+    SRC="$candidate"
+    break
+  fi
+done < <(find "$TMP/source" -type f -name package.json -not -path '*/node_modules/*' -print0)
+
+[[ -n "$SRC" ]] || {
+  echo "[ERROR] Could not find a folder containing both package.json and app.js." >&2
+  echo "[INFO] Files found in downloaded repository:" >&2
+  find "$TMP/source" -maxdepth 5 -type f \( -name package.json -o -name app.js -o -name server.js -o -name index.js \) -print >&2 || true
+  die "Check that the main branch contains the HERO CLOUD Node.js project files."
+}
+ok "Found Node.js project: ${SRC#"$TMP/source"/}"
 
 # Preserve existing environment, database files and user uploads before replacing code.
 if [[ -d "$DEST" ]]; then
